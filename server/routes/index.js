@@ -38,6 +38,13 @@ const apiLimiter = rateLimit({
   skip: (req) => req.path === '/payments/webhook',
   message: { success: false, message: 'Too many requests. Try again in a few minutes.', errors: [] },
 });
+const checkoutLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 12,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many checkout attempts. Wait a few minutes and try again.', errors: [] },
+});
 const formLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 8,
@@ -112,11 +119,11 @@ router.post('/wishlist', requireAuth, wishlist.addWishlist);
 router.delete('/wishlist/:productId', requireAuth, wishlist.removeWishlist);
 
 router.post('/checkout/quote', orders.quote);
-router.post('/orders', orders.createOrder);
+router.post('/orders', checkoutLimiter, orders.createOrder);
 router.get('/orders', requireAuth, orders.listOrders);
 router.get('/orders/:orderNumber/invoice', orders.invoice);
 router.get('/orders/:orderNumber', orders.getOrder);
-router.post('/orders/:orderNumber/pay', orders.retryPayment);
+router.post('/orders/:orderNumber/pay', checkoutLimiter, orders.retryPayment);
 
 router.get('/payments/verify/:reference', payLimiter, payments.verify);
 router.post('/payments/otp', payLimiter, payments.otp);

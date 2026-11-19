@@ -1,7 +1,7 @@
 import { api } from './api.js';
 import { currentUser } from './auth.js';
 import { clearLocalCart, fetchCart } from './cart.js';
-import { escapeHtml, ghs, loadStore, showErrors, toast, withButton } from './ui.js';
+import { escapeHtml, ghs, loadStore, openCardPayment, showErrors, toast, withButton } from './ui.js';
 
 const form = document.querySelector('[data-checkout]');
 const summary = document.querySelector('[data-summary]');
@@ -96,7 +96,7 @@ if (!cart.items.length) {
           <div class="grand"><dt>Total</dt><dd>${ghs(quote.total)}</dd></div>
         </dl>`;
     } catch (error) {
-      summary.innerHTML = `<p class="field-error">${error.message}</p>`;
+      summary.innerHTML = `<p class="field-error">${escapeHtml(error.message)}</p>`;
     }
   }
   form.querySelector('[data-apply-promo]').addEventListener('click', refreshQuote);
@@ -131,24 +131,7 @@ async function continuePayment(data) {
     done();
     return;
   }
-  if (payment.channel === 'card' && window.PaystackPop && payment.publicKey) {
-    const handler = window.PaystackPop.setup({
-      key: payment.publicKey,
-      email: payment.email,
-      amount: payment.amountPesewas,
-      currency: 'GHS',
-      ref: payment.reference,
-      channels: ['card', 'mobile_money'],
-      callback() { done(); },
-      onClose() { done(); },
-    });
-    handler.openIframe();
-    return;
-  }
-  if (payment.channel === 'card' && payment.authorizationUrl) {
-    window.location.href = payment.authorizationUrl;
-    return;
-  }
+  if (payment.channel === 'card' && openCardPayment(payment, done)) return;
   const panel = document.querySelector('[data-momo-status]');
   panel.hidden = false;
   panel.querySelector('[data-momo-text]').textContent = payment.displayText || 'Approve the prompt on your phone.';
@@ -158,7 +141,7 @@ async function continuePayment(data) {
     event.preventDefault();
     const otp = new FormData(otpForm).get('otp');
     const result = await api.post('/api/payments/otp', { reference: payment.reference, otp });
-    if (result.data.status === 'success') done();
+    if (result.data.status === 'success' || result.data.status === 'review') done();
     else toast(result.data.displayText || 'Still waiting for approval');
   });
   const started = Date.now();
@@ -171,7 +154,7 @@ async function continuePayment(data) {
     }
     try {
       const result = await api.get(`/api/payments/verify/${payment.reference}`);
-      if (result.data.status === 'success' || result.data.status === 'failed' || result.data.status === 'abandoned') {
+      if (result.data.status === 'success' || result.data.status === 'failed' || result.data.status === 'abandoned' || result.data.status === 'review') {
         clearInterval(timer);
         done();
       } else if (result.data.status === 'send_otp') {

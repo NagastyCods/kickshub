@@ -119,7 +119,7 @@ async function renderOrder(orderNumber) {
   app.innerHTML = `
     <p><a href="/admin/orders" data-nav>Orders</a></p>
     <h1>${escapeHtml(order.orderNumber)}</h1>
-    ${order.needsRefundReview ? '<p class="banner">Money arrived after stock was released. Refund it before shipping.</p>' : ''}
+    ${order.needsRefundReview ? '<p class="banner">This payment needs a refund review before the order is shipped.</p>' : ''}
     <div class="split">
       <section class="panel">
         <p>${escapeHtml(order.customerName)} · ${escapeHtml(order.customerEmail)} · ${escapeHtml(order.customerPhone)}</p>

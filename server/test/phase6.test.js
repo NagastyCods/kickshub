@@ -7,6 +7,7 @@ const { normalizeGhanaPhone, guessNetwork, paystackProviderFor } = require('../u
 const slugify = require('../utils/slugify');
 const escapeHtml = require('../utils/escapeHtml');
 const { signaturesMatch } = require('../utils/signature');
+const { paidAmountMatches, rejectClientPrices, recomputedTotal } = require('../services/paymentGuard');
 const { cleanString } = require('../middleware/sanitize');
 const { requestAllowedDuringMaintenance } = require('../middleware/maintenance');
 
@@ -66,6 +67,40 @@ describe('slugify', () => {
 describe('html escape', () => {
   it('encodes characters that would break an email', () => {
     assert.equal(escapeHtml(`<b>Hi</b> & "you"`), '&lt;b&gt;Hi&lt;/b&gt; &amp; &quot;you&quot;');
+  });
+});
+
+describe('payment amount', () => {
+  const order = {
+    items: [{ unitPrice: 100, quantity: 2 }],
+    subtotal: 200,
+    discount: 0,
+    deliveryFee: 20,
+    payOnDeliveryFee: 0,
+    total: 220,
+  };
+  const quote = {
+    ...recomputedTotal(order),
+    items: [{ unitPrice: 100, lineTotal: 200 }],
+  };
+
+  it('accepts the exact order total in pesewas', () => {
+    const check = paidAmountMatches(order, { amount: 22000, currency: 'GHS' });
+    assert.equal(check.ok, true);
+    assert.equal(check.expected, 22000);
+  });
+
+  it('rejects a smaller or foreign charge', () => {
+    assert.equal(paidAmountMatches(order, { amount: 100, currency: 'GHS' }).ok, false);
+    assert.equal(paidAmountMatches(order, { amount: 22000, currency: 'NGN' }).ok, false);
+    assert.equal(paidAmountMatches(order, { amount: '100', currency: 'GHS' }).ok, false);
+    assert.equal(paidAmountMatches(order, { currency: 'GHS' }).ok, false);
+  });
+
+  it('rejects a client total that does not match the database quote', () => {
+    assert.doesNotThrow(() => rejectClientPrices({ items: [{ productId: 'a', quantity: 1 }] }, quote));
+    assert.throws(() => rejectClientPrices({ total: 1, items: [] }, quote));
+    assert.throws(() => rejectClientPrices({ items: [{ unitPrice: 1 }] }, quote));
   });
 });
 

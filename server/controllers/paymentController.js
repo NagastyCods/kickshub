@@ -1,81 +1,31 @@
-const Order = require('../models/Order');
-const Transaction = require('../models/Transaction');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 const { sendSuccess } = require('../utils/apiResponse');
-const { publicOrder } = require('../utils/serialize');
 const { verifyTransaction, submitOtp } = require('../services/paystack');
-const { toPesewas } = require('../utils/money');
-const { emailOnce } = require('./orderController');
+const { settle } = require('../services/settlement');
 const env = require('../config/env');
 const { signaturesMatch } = require('../utils/signature');
 
-async function settle(reference, data) {
-  const order = await Order.findOne({ paymentReference: reference });
-  if (!order) return { status: 'missing' };
-  const channel = data.channel === 'mobile_money' ? 'mobile_money' : (data.channel === 'card' ? 'card' : order.paymentChannel);
-  const claim = await Transaction.beginProcessing({
-    reference,
-    order: order._id,
-    user: order.user,
-    email: order.customerEmail,
-    amount: order.total,
-    amountPesewas: toPesewas(order.total),
-    channel,
-    status: 'pending',
-    event: data.status,
-    gatewayResponse: data.gateway_response || '',
-  });
-  if (claim.alreadyProcessed || order.paymentStatus === 'paid') {
-    return { status: 'success', order: publicOrder(order), alreadyProcessed: true };
-  }
-  if (data.status === 'success') {
-    const result = await order.markPaid({
-      reference,
-      channel,
-      network: order.mobileNetwork,
-      gatewayResponse: data.gateway_response || 'Payment confirmed',
-      paidAt: data.paid_at,
-    });
-    await Transaction.markProcessed(reference, {
-      status: 'success',
-      event: 'charge.success',
-      channel,
-      gatewayResponse: data.gateway_response || '',
-      paidAt: data.paid_at ? new Date(data.paid_at) : new Date(),
-    });
-    if (!result.needsRefundReview) await emailOnce(result.order);
-    return {
-      status: result.needsRefundReview ? 'review' : 'success',
-      order: publicOrder(result.order),
-      alreadyProcessed: result.alreadyProcessed,
-    };
-  }
-  if (data.status === 'failed' || data.status === 'abandoned') {
-    const failed = await order.markPaymentFailed({
-      reference,
-      reason: data.gateway_response || 'Payment was not completed',
-    });
-    const doc = failed.order || failed;
-    await Transaction.markProcessed(reference, {
-      status: 'failed',
-      event: `charge.${data.status}`,
-      gatewayResponse: data.gateway_response || '',
-    });
-    return { status: data.status, order: publicOrder(doc) };
-  }
-  return {
-    status: data.status || 'pending',
-    displayText: data.display_text || data.gateway_response || order.gatewayResponse || 'Approve the prompt on your phone',
-    order: publicOrder(order),
+function presentPayment(req, result) {
+  const body = {
+    status: result.status,
+    displayText: result.displayText || '',
+    alreadyProcessed: Boolean(result.alreadyProcessed),
   };
+  if (!result.order) return body;
+  const owns = req.user && (
+    req.user.role === 'admin' || req.user.email === result.order.customerEmail
+  );
+  if (owns) body.order = result.order;
+  else body.orderNumber = result.order.orderNumber;
+  return body;
 }
 
 const verify = asyncHandler(async (req, res) => {
   const data = await verifyTransaction(req.params.reference);
   const result = await settle(req.params.reference, data);
   if (result.status === 'missing') throw new ApiError(404, 'Payment not found');
-  sendSuccess(res, result);
+  sendSuccess(res, presentPayment(req, result));
 });
 
 const otp = asyncHandler(async (req, res) => {
@@ -85,7 +35,7 @@ const otp = asyncHandler(async (req, res) => {
   await submitOtp({ reference, otp: code });
   const data = await verifyTransaction(reference);
   const result = await settle(reference, data);
-  sendSuccess(res, result);
+  sendSuccess(res, presentPayment(req, result));
 });
 
 async function webhook(req, res) {
@@ -95,11 +45,14 @@ async function webhook(req, res) {
   const event = req.body || {};
   const data = event.data || {};
   const reference = data.reference;
+  const chargeEvent = event.event === 'charge.success'
+    || event.event === 'charge.failed'
+    || data.status === 'success'
+    || data.status === 'failed';
   try {
-    if (reference && (event.event === 'charge.success' || data.status === 'success')) {
-      await settle(reference, { ...data, status: 'success' });
-    } else if (reference && (event.event === 'charge.failed' || data.status === 'failed')) {
-      await settle(reference, { ...data, status: 'failed' });
+    if (reference && chargeEvent) {
+      const verified = await verifyTransaction(reference);
+      await settle(reference, verified);
     }
   } catch (err) {
     console.error('Webhook error:', err.message);

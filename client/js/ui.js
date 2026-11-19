@@ -302,6 +302,29 @@ export async function openSizeGuide() {
   showDialog(dialog);
 }
 
+export function openCardPayment(payment, onDone) {
+  const finish = typeof onDone === 'function' ? onDone : () => {};
+  if (payment && payment.accessCode && typeof window.PaystackPop === 'function') {
+    try {
+      const popup = new window.PaystackPop();
+      if (popup && typeof popup.resumeTransaction === 'function') {
+        popup.resumeTransaction(payment.accessCode, {
+          onSuccess() { finish(); },
+          onCancel() { finish(); },
+        });
+        return true;
+      }
+    } catch (_err) {
+      // The hosted Paystack page still charges the amount saved on the order.
+    }
+  }
+  if (payment && payment.authorizationUrl) {
+    window.location.href = payment.authorizationUrl;
+    return true;
+  }
+  return false;
+}
+
 document.addEventListener('cart:change', () => { refreshChrome(); });
 
 document.addEventListener('DOMContentLoaded', () => {

@@ -7,12 +7,18 @@ const asyncHandler = require('../utils/asyncHandler');
 const { sendSuccess } = require('../utils/apiResponse');
 const { publicOrder } = require('../utils/serialize');
 const { quoteOrder } = require('../services/pricing');
+const {
+  rejectClientPrices,
+  assertCatalogPrices,
+  chargeAmount,
+  releasePricedOrder,
+} = require('../services/paymentGuard');
+const { settle } = require('../services/settlement');
 const { reserveLines, releaseLines } = require('../services/inventory');
 const { generatePaymentReference } = require('../utils/orderNumber');
-const { toPesewas } = require('../utils/money');
 const { normalizeGhanaPhone, paystackProviderFor } = require('../utils/phone');
 const { PAYMENT_CHANNELS, DELIVERY_METHODS, GHANA_REGIONS } = require('../config/constants');
-const { initializeTransaction, chargeMobileMoney } = require('../services/paystack');
+const { initializeTransaction, chargeMobileMoney, verifyTransaction } = require('../services/paystack');
 const { sendOrderConfirmation } = require('../services/email');
 const { notifyOrder } = require('../services/notify');
 const { signInvoice, readInvoice } = require('../middleware/auth');
@@ -74,16 +80,28 @@ async function emailOnce(order) {
 }
 
 async function startPayment(order, { channel, email, network, phone }) {
+  try {
+    await assertCatalogPrices(order);
+  } catch (err) {
+    if (err.priceChanged) {
+      try {
+        await releasePricedOrder(order, err.message);
+      } catch (releaseErr) {
+        console.error(`Could not release ${order.orderNumber} after a price change: ${releaseErr.message}`);
+      }
+    }
+    throw err;
+  }
   if (channel === 'pay_on_delivery') {
     return { channel, status: 'pay_on_delivery' };
   }
+  const amountPesewas = chargeAmount(order);
   const reference = generatePaymentReference();
   order.paymentReference = reference;
   order.paymentLock = null;
   order.paymentChannel = channel;
   if (network) order.mobileNetwork = network;
   await order.save();
-  const amountPesewas = toPesewas(order.total);
   const metadata = { orderNumber: order.orderNumber, paymentChannel: channel, mobileNetwork: network || '' };
 
   if (channel === 'card') {
@@ -94,7 +112,6 @@ async function startPayment(order, { channel, email, network, phone }) {
       accessCode: data.access_code,
       authorizationUrl: data.authorization_url,
       publicKey: env.paystack.publicKey,
-      amountPesewas,
       email,
     };
   }
@@ -108,10 +125,13 @@ async function startPayment(order, { channel, email, network, phone }) {
   const displayText = (result.data && (result.data.display_text || result.data.message)) || result.message || 'Approve the prompt on your phone';
   order.gatewayResponse = String(displayText).slice(0, 500);
   await order.save();
+  let reported = status || 'pay_offline';
   if (status === 'success') {
-    await order.markPaid({ reference, channel: 'mobile_money', network, gatewayResponse: displayText });
+    const verified = await verifyTransaction(reference);
+    const result = await settle(reference, verified);
+    reported = result.status || reported;
   }
-  return { channel, reference, status: status || 'pay_offline', displayText, amountPesewas };
+  return { channel, reference, status: reported, displayText };
 }
 
 const quote = asyncHandler(async (req, res) => {
@@ -124,6 +144,7 @@ const quote = asyncHandler(async (req, res) => {
     promoCode: req.body.promoCode || '',
     paymentChannel: req.body.paymentChannel || '',
   });
+  rejectClientPrices(req.body, result);
   sendSuccess(res, {
     subtotal: result.subtotal,
     discount: result.discount,
@@ -168,6 +189,7 @@ const createOrder = asyncHandler(async (req, res) => {
     promoCode: req.body.promoCode || '',
     paymentChannel: channel,
   });
+  rejectClientPrices(req.body, priced);
 
   let reserved = false;
   let order = null;
@@ -208,8 +230,6 @@ const createOrder = asyncHandler(async (req, res) => {
     throw err;
   }
 
-  if (req.user) await Cart.updateOne({ user: req.user._id }, { $set: { items: [] } });
-
   let payment = { channel };
   try {
     payment = await startPayment(order, {
@@ -219,8 +239,11 @@ const createOrder = asyncHandler(async (req, res) => {
       phone: req.body.mobileNumber || shippingAddress.phone,
     });
   } catch (err) {
+    if (err.priceChanged) throw err;
     payment = { channel, error: err.message || 'Payment could not start' };
   }
+
+  if (req.user) await Cart.updateOne({ user: req.user._id }, { $set: { items: [] } });
 
   const fresh = await Order.findById(order._id);
   if (channel === 'pay_on_delivery') await emailOnce(fresh);

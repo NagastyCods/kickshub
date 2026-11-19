@@ -10,6 +10,18 @@ const TYPES = {
   'image/webp': '.webp',
 };
 
+function matchesImage(buffer, mime) {
+  if (!buffer || buffer.length < 12) return false;
+  if (mime === 'image/jpeg') return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  if (mime === 'image/png') {
+    return buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+  }
+  if (mime === 'image/webp') {
+    return buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP';
+  }
+  return false;
+}
+
 function uploadToCloudinary(buffer) {
   const cloudinary = getCloudinary();
   return new Promise((resolve, reject) => {
@@ -27,7 +39,9 @@ function uploadToCloudinary(buffer) {
 async function storeImage(file) {
   if (!file || !file.buffer) throw new ApiError(400, 'Choose an image');
   const ext = TYPES[file.mimetype];
-  if (!ext) throw new ApiError(400, 'Upload a JPG, PNG, or WebP');
+  if (!ext || !matchesImage(file.buffer, file.mimetype)) {
+    throw new ApiError(400, 'Upload a JPG, PNG, or WebP');
+  }
 
   if (isCloudinaryConfigured()) {
     try {

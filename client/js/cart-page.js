@@ -1,5 +1,5 @@
 import { fetchCart, removeFromCart, updateQuantity } from './cart.js';
-import { ghs, toast } from './ui.js';
+import { escapeHtml, ghs, toast } from './ui.js';
 
 const root = document.querySelector('[data-cart]');
 
@@ -11,12 +11,12 @@ async function render() {
   }
   root.innerHTML = `${cart.items.map((item) => `
     <article class="cart-line">
-      <a href="/product/${item.slug}"><img src="${item.image}" alt="${item.name}" width="88" height="88"></a>
+      <a href="/product/${encodeURIComponent(item.slug)}"><img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}" width="88" height="88"></a>
       <div>
-        <h2>${item.name}</h2>
-        <p class="muted">EU ${item.size} · ${item.color}</p>
+        <h2>${escapeHtml(item.name)}</h2>
+        <p class="muted">EU ${escapeHtml(item.size)} · ${escapeHtml(item.color)}</p>
         <p class="price">${ghs(item.lineTotal)}</p>
-        ${item.warning ? `<p class="field-error">${item.warning}</p>` : ''}
+        ${item.warning ? `<p class="field-error">${escapeHtml(item.warning)}</p>` : ''}
         <div class="line-actions">
           <div class="qty">
             <button type="button" data-dec="${item.variantId}" aria-label="Decrease quantity"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 12h12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
@@ -48,4 +48,4 @@ async function render() {
   });
 }
 
-render().catch((error) => { root.innerHTML = `<p class="field-error">${error.message}</p>`; });
+render().catch((error) => { root.innerHTML = `<p class="field-error">${escapeHtml(error.message)}</p>`; });

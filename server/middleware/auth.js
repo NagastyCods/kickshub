@@ -4,14 +4,17 @@ const env = require('../config/env');
 const ApiError = require('../utils/ApiError');
 
 function signToken(userId) {
-  return jwt.sign({ id: String(userId) }, env.jwt.secret, { expiresIn: env.jwt.expiresIn });
+  return jwt.sign({ id: String(userId), purpose: 'session' }, env.jwt.secret, {
+    expiresIn: env.jwt.expiresIn,
+    algorithm: 'HS256',
+  });
 }
 
 function cookieOptions(req) {
   return {
     httpOnly: true,
     sameSite: 'lax',
-    secure: Boolean(req.secure),
+    secure: env.isProduction || Boolean(req.secure),
     maxAge: env.jwt.cookieDays * 24 * 60 * 60 * 1000,
     path: '/',
   };
@@ -35,7 +38,8 @@ async function loadUser(req) {
   const token = req.cookies && req.cookies.token;
   if (!token) return null;
   try {
-    const decoded = jwt.verify(token, env.jwt.secret);
+    const decoded = jwt.verify(token, env.jwt.secret, { algorithms: ['HS256'] });
+    if (!decoded.id || (decoded.purpose && decoded.purpose !== 'session')) return null;
     const user = await User.findById(decoded.id);
     if (!user || !user.isActive) return null;
     if (user.changedPasswordAfter(decoded.iat)) return null;
@@ -65,12 +69,12 @@ function signInvoice(order) {
   return jwt.sign(
     { orderNumber: order.orderNumber, email: order.customerEmail, purpose: 'invoice' },
     env.jwt.secret,
-    { expiresIn: '30d' }
+    { expiresIn: '30d', algorithm: 'HS256' }
   );
 }
 
 function readInvoice(token) {
-  const decoded = jwt.verify(token, env.jwt.secret);
+  const decoded = jwt.verify(token, env.jwt.secret, { algorithms: ['HS256'] });
   if (decoded.purpose !== 'invoice') throw new ApiError(401, 'Invalid invoice link');
   return decoded;
 }
