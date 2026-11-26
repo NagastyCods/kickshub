@@ -196,13 +196,38 @@ async function renderOrder(orderNumber) {
   });
 }
 
+function pairCount(count) {
+  const n = Number(count) || 0;
+  return `${n} pair${n === 1 ? '' : 's'}`;
+}
+
+function boughtLabel(product) {
+  const sold = Number(product.unitsSold) || 0;
+  const refunded = Number(product.unitsRefunded) || 0;
+  if (sold > 0 && refunded > 0) return `Bought · ${pairCount(sold)} · ${pairCount(refunded)} refunded`;
+  if (sold > 0) return `Bought · ${pairCount(sold)}`;
+  if (refunded > 0) return `Bought, then refunded · ${pairCount(refunded)}`;
+  return 'Not bought';
+}
+
+async function deleteShoe(product) {
+  const name = product.name || 'this shoe';
+  const ok = window.confirm(`Delete ${name}? ${boughtLabel(product)}. Past orders keep their copy of this shoe. This cannot be undone.`);
+  if (!ok) return false;
+  await api.delete(`/api/admin/products/${product.id}`);
+  toast('Shoe deleted');
+  return true;
+}
+
 function productTable(products) {
   if (!products.length) return '<p class="muted">No products.</p>';
-  return `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Shoe</th><th>Price</th><th>Status</th></tr></thead><tbody>
+  return `<div class="table-wrap"><table class="admin-table"><thead><tr><th>Shoe</th><th>Price</th><th>Bought</th><th>Status</th><th></th></tr></thead><tbody>
     ${products.map((product) => `<tr>
       <td><a href="/admin/products/${product.id}" data-nav>${escapeHtml(product.name)}</a><br><span class="muted">${escapeHtml(product.brandName)} · ${escapeHtml(product.sku)}</span></td>
       <td>${ghs(product.basePrice)}</td>
+      <td>${escapeHtml(boughtLabel(product))}</td>
       <td>${product.isActive ? 'On sale' : 'Hidden'}${product.inStock ? '' : ' · sold out'}</td>
+      <td><button class="btn-ghost" type="button" data-delete-product="${product.id}">Delete</button></td>
     </tr>`).join('')}
   </tbody></table></div>`;
 }
@@ -217,6 +242,21 @@ async function renderProducts() {
       <button class="btn" type="submit">Search</button>
     </form>
     ${productTable(payload.data)}`;
+  app.querySelectorAll('[data-delete-product]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const product = payload.data.find((row) => row.id === button.dataset.deleteProduct);
+      if (!product) return;
+      try {
+        button.disabled = true;
+        const removed = await deleteShoe(product);
+        if (removed) renderProducts();
+        else button.disabled = false;
+      } catch (error) {
+        button.disabled = false;
+        toast(error.message, 'err');
+      }
+    });
+  });
   app.querySelector('[data-filter]').addEventListener('submit', (event) => {
     event.preventDefault();
     const q = new FormData(event.currentTarget).get('q');
@@ -242,6 +282,7 @@ async function renderProductForm(id) {
   app.innerHTML = `
     <p><a href="/admin/products" data-nav>Products</a></p>
     <h1>${existing ? escapeHtml(existing.name) : 'New shoe'}</h1>
+    ${existing ? `<p>${escapeHtml(boughtLabel(existing))}</p><p><button class="btn-ghost" type="button" data-delete-shoe>Delete shoe</button></p>` : ''}
     <form class="panel" data-product>
       <label>Name<input name="name" required value="${escapeHtml(existing ? existing.name : '')}"></label>
       <label>SKU<input name="sku" ${existing ? 'readonly' : ''} value="${escapeHtml(existing ? existing.sku : '')}"></label>
@@ -254,6 +295,7 @@ async function renderProductForm(id) {
       ${existing ? '<button class="btn-ghost" type="button" data-apply-price>Use this price for every size</button>' : ''}
       <label>Compare-at price<input name="compareAtPrice" type="number" min="0" step="0.01" value="${existing && existing.compareAtPrice ? existing.compareAtPrice : ''}"></label>
       <label>Image URL<input name="image" required value="${escapeHtml(existing && existing.images[0] ? existing.images[0].url : '')}"></label>
+      <p class="muted">Choose a file below and wait until this box shows a res.cloudinary.com address, then save. A Pinterest share link (pin.it or pinterest.com) is a webpage, so the shop cannot draw it.</p>
       <label>Upload<input name="file" type="file" accept="image/jpeg,image/png,image/webp"></label>
       <label><input type="checkbox" name="featured" ${existing && existing.featured ? 'checked' : ''}> Featured</label>
       <label><input type="checkbox" name="isNewArrival" ${existing && existing.isNewArrival ? 'checked' : ''}> New arrival</label>
@@ -288,6 +330,22 @@ async function renderProductForm(id) {
       </form>
     </section>` : ''}`;
 
+  app.querySelector('[data-delete-shoe]')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    try {
+      button.disabled = true;
+      const removed = await deleteShoe(existing);
+      if (!removed) {
+        button.disabled = false;
+        return;
+      }
+      history.pushState({}, '', '/admin/products');
+      route();
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message, 'err');
+    }
+  });
   const form = app.querySelector('[data-product]');
   function cents(value) {
     return Math.round(Number(value) * 100);

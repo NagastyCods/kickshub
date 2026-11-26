@@ -27,7 +27,7 @@ app.use(helmet({
       scriptSrc: ["'self'", "'unsafe-inline'", 'https://js.paystack.co'],
       styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
       fontSrc: ["'self'", 'https://fonts.gstatic.com'],
-      imgSrc: ["'self'", 'data:', 'https://images.unsplash.com', 'https://res.cloudinary.com'],
+      imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
       connectSrc: ["'self'", 'https://api.paystack.co', 'https://standard.paystack.co'],
       frameSrc: ["'self'", 'https://checkout.paystack.com', 'https://js.paystack.co', 'https://standard.paystack.co'],
       formAction: ["'self'"],

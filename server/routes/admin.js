@@ -40,6 +40,7 @@ router.get('/products', catalog.listProducts);
 router.post('/products', catalog.createProduct);
 router.get('/products/:id', catalog.getProduct);
 router.patch('/products/:id', catalog.updateProduct);
+router.delete('/products/:id', catalog.deleteProduct);
 router.patch('/products/:id/variants/:variantId', catalog.updateVariant);
 router.post('/products/:id/variants', catalog.addVariant);
 

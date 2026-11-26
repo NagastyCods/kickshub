@@ -48,7 +48,8 @@ async function storeImage(file) {
       const result = await uploadToCloudinary(file.buffer);
       return { url: result.secure_url, publicId: result.public_id || '' };
     } catch (err) {
-      throw new ApiError(502, 'Image host rejected the upload');
+      const detail = err && err.message ? String(err.message).replace(/\s+/g, ' ').slice(0, 160) : '';
+      throw new ApiError(502, detail ? `Image host rejected the upload: ${detail}` : 'Image host rejected the upload');
     }
   }
 

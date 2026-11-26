@@ -1,7 +1,13 @@
+const mongoose = require('mongoose');
 const Brand = require('../models/Brand');
 const Collection = require('../models/Collection');
 const Product = require('../models/Product');
 const PromoCode = require('../models/PromoCode');
+const Order = require('../models/Order');
+const Cart = require('../models/Cart');
+const Wishlist = require('../models/Wishlist');
+const Review = require('../models/Review');
+const StockAlert = require('../models/StockAlert');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 const { sendSuccess } = require('../utils/apiResponse');
@@ -99,8 +105,54 @@ function cleanImages(images) {
     if (!/^https?:\/\//.test(url) && !url.startsWith('/uploads/')) {
       throw new ApiError(400, 'Image URLs must be http(s) or an uploaded file');
     }
+    if (/^https?:\/\//.test(url)) {
+      let host = '';
+      try {
+        host = new URL(url).hostname.toLowerCase();
+      } catch (err) {
+        throw new ApiError(400, 'Image URLs must be http(s) or an uploaded file');
+      }
+      if (host === 'pin.it' || host === 'pinterest.com' || host.endsWith('.pinterest.com')) {
+        throw new ApiError(400, 'That Pinterest link opens a page, not a photo. Use Upload, wait until Image URL shows a res.cloudinary.com address, then save.');
+      }
+    }
     return { url, alt: String(image.alt || '').slice(0, 160), publicId: String(image.publicId || '') };
   });
+}
+
+async function salesFor(ids) {
+  const map = new Map(ids.map((id) => [String(id), { paid: 0, refunded: 0 }]));
+  if (!ids.length) return map;
+  const objectIds = ids.map((id) => new mongoose.Types.ObjectId(String(id)));
+  const rows = await Order.aggregate([
+    { $match: { paymentStatus: { $in: ['paid', 'refunded'] }, 'items.product': { $in: objectIds } } },
+    { $unwind: '$items' },
+    { $match: { 'items.product': { $in: objectIds } } },
+    {
+      $group: {
+        _id: { product: '$items.product', status: '$paymentStatus' },
+        quantity: { $sum: '$items.quantity' },
+      },
+    },
+  ]);
+  rows.forEach((row) => {
+    const entry = map.get(String(row._id.product));
+    if (!entry) return;
+    if (row._id.status === 'paid') entry.paid = row.quantity;
+    if (row._id.status === 'refunded') entry.refunded = row.quantity;
+  });
+  return map;
+}
+
+function withSales(body, sales) {
+  const unitsSold = sales ? sales.paid : 0;
+  const unitsRefunded = sales ? sales.refunded : 0;
+  return {
+    ...body,
+    unitsSold,
+    unitsRefunded,
+    hasBeenSold: unitsSold > 0 || unitsRefunded > 0,
+  };
 }
 
 const listProducts = asyncHandler(async (req, res) => {
@@ -118,7 +170,8 @@ const listProducts = asyncHandler(async (req, res) => {
     Product.find(filter).populate('brand', 'name').populate('collectionId', 'name').sort({ updatedAt: -1 }).skip((page - 1) * limit).limit(limit),
     Product.countDocuments(filter),
   ]);
-  sendSuccess(res, rows.map((row) => adminProduct(row)), 'OK', 200, {
+  const sales = await salesFor(rows.map((row) => row._id));
+  sendSuccess(res, rows.map((row) => withSales(adminProduct(row), sales.get(String(row._id)))), 'OK', 200, {
     page, limit, total, pages: Math.max(1, Math.ceil(total / limit)),
   });
 });
@@ -126,7 +179,32 @@ const listProducts = asyncHandler(async (req, res) => {
 const getProduct = asyncHandler(async (req, res) => {
   const product = await Product.findById(req.params.id).populate('brand', 'name').populate('collectionId', 'name');
   if (!product) throw new ApiError(404, 'Product not found');
-  sendSuccess(res, { product: adminProduct(product, { detail: true }) });
+  const sales = await salesFor([product._id]);
+  sendSuccess(res, { product: withSales(adminProduct(product, { detail: true }), sales.get(String(product._id))) });
+});
+
+const deleteProduct = asyncHandler(async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) throw new ApiError(400, 'Invalid product');
+  const product = await Product.findById(req.params.id);
+  if (!product) throw new ApiError(404, 'Product not found');
+  const held = (product.variants || []).some((variant) => Number(variant.reserved) > 0);
+  if (held) {
+    throw new ApiError(409, 'This shoe is held for an unpaid order. Cancel that order before deleting it.');
+  }
+  const open = await Order.exists({
+    paymentStatus: { $nin: ['paid', 'refunded', 'failed'] },
+    items: { $elemMatch: { product: product._id, stockState: { $in: ['reserved', 'committing'] } } },
+  });
+  if (open) {
+    throw new ApiError(409, 'This shoe is held for an unpaid order. Cancel that order before deleting it.');
+  }
+  const id = product._id;
+  await Cart.updateMany({ 'items.product': id }, { $pull: { items: { product: id } } });
+  await Wishlist.updateMany({ 'items.product': id }, { $pull: { items: { product: id } } });
+  await Review.deleteMany({ product: id });
+  await StockAlert.deleteMany({ product: id });
+  await product.deleteOne();
+  sendSuccess(res, { id: String(id) }, 'Shoe deleted');
 });
 
 const createProduct = asyncHandler(async (req, res) => {
@@ -295,6 +373,7 @@ module.exports = {
   getProduct,
   createProduct,
   updateProduct,
+  deleteProduct,
   updateVariant,
   addVariant,
   listBrands,
